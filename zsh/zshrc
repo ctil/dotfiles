@@ -104,3 +104,6 @@ export SCCACHE_CACHE_SIZE=20G
 
 # Uncomment to profile startup time
 # zprof
+
+# bun completions
+[ -s "/Users/colin/.bun/_bun" ] && source "/Users/colin/.bun/_bun"
