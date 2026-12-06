@@ -34,7 +34,9 @@ ln -sfn $PWD/fish/functions ~/.config/fish/functions
 ln -sfn $PWD/fish/completions ~/.config/fish/completions
 
 # Misc
-ln -sf $PWD/gh-dash-config.yaml ~/.config/gh-dash/config.yml
+if [ -d ~/.config/gh-dash ]; then
+  ln -sf $PWD/gh-dash-config.yaml ~/.config/gh-dash/config.yml
+fi
 
 # Rex
 mkdir -p ~/.config/rex
