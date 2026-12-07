@@ -23,7 +23,7 @@ from typing import Any, NoReturn
 WORKTREES_BASE = Path.home() / "worktrees"
 
 # The first window/tab will be called WT-{name}. These are additional windows that will be created.
-EXTRA_WINDOWS = ["shell", "claude"]
+EXTRA_WINDOWS = ["shell", "claude", "env"]
 
 
 def run(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
@@ -376,7 +376,8 @@ def cmd_delete(args: argparse.Namespace) -> None:
         print(f"gwt: killed {mux.name} session '{safe_session}'")
 
     # 3 — get the branch name before removing the worktree
-    rc, branch = run_output(["git", "-C", wtdir, "rev-parse", "--abbrev-ref", "HEAD"])
+    rc, branch = run_output(
+        ["git", "-C", wtdir, "rev-parse", "--abbrev-ref", "HEAD"])
     branch = branch if rc == 0 else None
 
     # 4 — remove the worktree
