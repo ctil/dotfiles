@@ -4,9 +4,10 @@
 Uses rex when run inside the rex multiplexer ($REX_SESSION is set), tmux otherwise.
 
 Usage:
-  gwt create NAME     → create a worktree and multiplexer session
+  gwt create NAME     → create (or reuse) a worktree and multiplexer session;
+                        tracks the remote branch if NAME exists only remotely
   gwt delete [NAME]   → remove worktree NAME and kill its session
-  gwt switch          → switch between worktrees
+  gwt switch          → switch between worktrees (creating sessions as needed)
   gwt clean           → remove worktrees whose upstream branch is gone
   gwt                  → show help
 """
@@ -41,29 +42,31 @@ def die(msg: str) -> NoReturn:
 
 
 class Tmux:
+    """Targets use '=NAME' so tmux matches the session exactly instead of
+    falling back to prefix/glob matching (e.g. 'foo' hitting 'foo-bar')."""
     name = "tmux"
 
     def has_session(self, session: str) -> bool:
-        return run(["tmux", "has-session", "-t", session],
+        return run(["tmux", "has-session", "-t", f"={session}"],
                    capture_output=True).returncode == 0
 
     def create_session(self, session: str, cwd: str) -> None:
         run(["tmux", "new-session", "-d", "-s", session,
              "-n", f"WT-{session}", "-c", cwd], check=True)
         for win in EXTRA_WINDOWS:
-            run(["tmux", "new-window", "-t", session, "-n", win, "-c", cwd],
+            run(["tmux", "new-window", "-t", f"={session}:", "-n", win, "-c", cwd],
                 check=True)
-        run(["tmux", "select-window", "-t", f"{session}:WT-{session}"],
+        run(["tmux", "select-window", "-t", f"={session}:WT-{session}"],
             check=True)
 
     def switch_to(self, session: str) -> None:
         if os.environ.get("TMUX"):
-            run(["tmux", "switch-client", "-t", session], check=True)
+            run(["tmux", "switch-client", "-t", f"={session}"], check=True)
         else:
-            run(["tmux", "attach", "-t", session], check=True)
+            run(["tmux", "attach", "-t", f"={session}"], check=True)
 
     def kill_session(self, session: str) -> None:
-        run(["tmux", "kill-session", "-t", session], check=True)
+        run(["tmux", "kill-session", "-t", f"={session}"], check=True)
 
 
 class Rex:
@@ -158,6 +161,19 @@ def detect_main_branch() -> str:
     return "main"
 
 
+def find_remote_branch(name: str) -> str | None:
+    """Return a remote-tracking ref (e.g. 'origin/foo') for branch NAME,
+    preferring origin, or None if no remote has it."""
+    rc, out = run_output(
+        ["git", "for-each-ref", "--format=%(refname:short)",
+         f"refs/remotes/*/{name}"])
+    if rc != 0 or not out:
+        return None
+    refs = out.splitlines()
+    origin_ref = f"origin/{name}"
+    return origin_ref if origin_ref in refs else refs[0]
+
+
 def fzf_pick_worktree() -> tuple[str, str]:
     if not shutil.which("fzf"):
         die("fzf not found (needed for interactive selection)")
@@ -189,6 +205,9 @@ def fzf_pick_worktree() -> tuple[str, str]:
         ["git", "-C", wtdir, "rev-parse", "--abbrev-ref", "HEAD"])
     if rc != 0:
         die(f"failed to get branch name for {wtdir}")
+    if name == "HEAD":
+        # detached HEAD: no branch name, so use the directory name instead
+        name = Path(wtdir).name
     return wtdir, name
 
 
@@ -233,7 +252,8 @@ def cmd_switch(args: argparse.Namespace) -> None:
 
     mux = get_mux()
     if not mux.has_session(safe_session):
-        die(f"no {mux.name} session '{safe_session}' (use 'gwt create' first)")
+        print(f"gwt: creating {mux.name} session '{safe_session}'")
+        mux.create_session(safe_session, wtdir)
     mux.switch_to(safe_session)
 
 
@@ -252,13 +272,33 @@ def cmd_create(args: argparse.Namespace) -> None:
     # 2 — detect main branch
     main_branch = detect_main_branch()
 
-    # 3 — create worktree if needed
-    if not Path(wtdir, ".git").exists():
+    # 3 — reuse an existing worktree for this branch (even if it lives
+    # outside WORKTREES_BASE), otherwise create one
+    existing = parse_worktree_map().get(name)
+    if existing:
+        wtdir = existing
+    elif not Path(wtdir, ".git").exists():
         rc, _ = run_output(
             ["git", "show-ref", "--verify", "--quiet", f"refs/heads/{name}"]
         )
+        remote_ref = None
+        if rc != 0:
+            # refresh remote-tracking refs so recently pushed branches are
+            # found; non-fatal so gwt still works offline
+            print("gwt: fetching remote branches...")
+            if run(["git", "fetch", "--quiet"]).returncode != 0:
+                print("gwt: fetch failed, using cached remote branches",
+                      file=sys.stderr)
+            remote_ref = find_remote_branch(name)
         if rc == 0:
             run(["git", "worktree", "add", wtdir, name], check=True)
+        elif remote_ref:
+            print(f"gwt: creating local branch '{name}' tracking '{remote_ref}'")
+            run(
+                ["git", "worktree", "add", "--track", "-b", name, wtdir,
+                 remote_ref],
+                check=True,
+            )
         else:
             run(
                 ["git", "worktree", "add", "-b", name, wtdir, main_branch],
@@ -429,7 +469,7 @@ def main() -> None:
         help="force removal even with modified or untracked files",
     )
     sub.add_parser(
-        "switch", help="switch to an existing worktree's tmux/rex session",
+        "switch", help="switch to a worktree's tmux/rex session (created if missing)",
     )
     sub.add_parser(
         "clean", help="remove worktrees whose upstream branch is gone",
