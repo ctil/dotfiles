@@ -33,6 +33,10 @@ ln -sfn $PWD/fish/conf.d ~/.config/fish/conf.d
 ln -sfn $PWD/fish/functions ~/.config/fish/functions
 ln -sfn $PWD/fish/completions ~/.config/fish/completions
 
+# Scripts
+mkdir -p ~/.local/bin
+ln -sf $PWD/bin/eks-token-cached ~/.local/bin/eks-token-cached
+
 # Misc
 if [ -d ~/.config/gh-dash ]; then
   ln -sf $PWD/gh-dash-config.yaml ~/.config/gh-dash/config.yml

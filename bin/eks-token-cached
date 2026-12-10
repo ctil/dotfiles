@@ -1,0 +1,45 @@
+#!/bin/bash
+# Caching wrapper for `aws eks get-token`, for use as a kubeconfig exec plugin.
+#
+# kubectl runs the exec plugin on every invocation (including every Tab
+# completion) and doesn't persist the credential, so the ~0.6s AWS CLI startup
+# is paid each time. EKS tokens are valid for ~15 minutes; this caches the
+# ExecCredential JSON until shortly before it expires.
+#
+# Usage (kubeconfig user.exec):
+#   command: /Users/<you>/.local/bin/eks-token-cached
+#   args: [same args you'd pass to `aws`, e.g. --region ... eks get-token ...]
+set -euo pipefail
+
+cache_dir="${HOME}/.kube/cache/eks-token"
+key=$(printf '%s\0' "${AWS_PROFILE:-}" "$@" | shasum -a 256 | cut -c1-32)
+cache_file="${cache_dir}/${key}.json"
+expiry_file="${cache_dir}/${key}.expiry"
+margin=60  # refresh this many seconds before expiry
+
+now=$(date +%s)
+if [[ -f "$cache_file" && -f "$expiry_file" ]]; then
+  expiry=$(<"$expiry_file")
+  if (( now + margin < expiry )); then
+    cat "$cache_file"
+    exit 0
+  fi
+fi
+
+out=$(aws "$@")
+
+ts=$(printf '%s' "$out" | sed -n 's/.*"expirationTimestamp": *"\([^"]*\)".*/\1/p' | head -n1)
+if [[ -n "$ts" ]]; then
+  # e.g. 2026-12-10T18:04:05Z
+  expiry=$(date -j -u -f '%Y-%m-%dT%H:%M:%SZ' "$ts" +%s 2>/dev/null || true)
+  if [[ -n "${expiry:-}" ]]; then
+    umask 077
+    mkdir -p "$cache_dir"
+    tmp=$(mktemp "${cache_dir}/.tmp.XXXXXX")
+    printf '%s\n' "$out" > "$tmp"
+    mv "$tmp" "$cache_file"
+    printf '%s\n' "$expiry" > "$expiry_file"
+  fi
+fi
+
+printf '%s\n' "$out"
