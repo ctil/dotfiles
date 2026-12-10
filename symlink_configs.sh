@@ -27,7 +27,7 @@ mkdir -p ~/.gemini
 ln -sf $PWD/gemini/settings.json ~/.gemini
 
 # Fish shell
-mkdir -p ~/.config/fish
+mkdir -p ~/.config/fish $PWD/fish/completions
 ln -sf $PWD/fish/config.fish ~/.config/fish/config.fish
 ln -sfn $PWD/fish/conf.d ~/.config/fish/conf.d
 ln -sfn $PWD/fish/functions ~/.config/fish/functions
