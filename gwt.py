@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """gwt — Manage git worktrees and tmux/rex sessions
 
-Uses rex when run inside the rex multiplexer ($REX_SESSION is set), tmux otherwise.
+Uses rex when run inside the rex multiplexer ($REX_SESSION or $REX_BLOCK is set),
+tmux otherwise.
 
 Usage:
   gwt create NAME     → create (or reuse) a worktree and multiplexer session;
@@ -100,8 +101,9 @@ class Rex:
     def _app_client(self) -> str | None:
         """Find the Rex app showing the session gwt was run from."""
         args = ["client", "ls"]
-        if os.environ.get("REX_SESSION"):
-            args += ["-s", os.environ["REX_SESSION"]]
+        target = rex_target()
+        if target:
+            args += ["-s", target]
         clients = self._rex_json(args).get("clients", [])
         for c in clients:
             if c.get("info", {}).get("kind") == "app":
@@ -131,8 +133,14 @@ class Rex:
             run(["rex", "kill", sid], check=True)
 
 
+def rex_target() -> str | None:
+    """The rex session gwt runs in. Newer rex sets only $REX_BLOCK (the pane);
+    rex accepts a block ID anywhere a session is expected."""
+    return os.environ.get("REX_SESSION") or os.environ.get("REX_BLOCK")
+
+
 def get_mux() -> Tmux | Rex:
-    if os.environ.get("REX_SESSION") and shutil.which("rex"):
+    if rex_target() and shutil.which("rex"):
         return Rex()
     return Tmux()
 
