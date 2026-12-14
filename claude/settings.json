@@ -15,6 +15,7 @@
     "deny": [],
     "defaultMode": "auto"
   },
+  "attribution": false,
   "model": "opus",
   "skillOverrides": {
     "anthropic-skills:ai-native-strategy-consultant": "off",
