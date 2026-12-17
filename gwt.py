@@ -47,6 +47,9 @@ class Tmux:
     falling back to prefix/glob matching (e.g. 'foo' hitting 'foo-bar')."""
     name = "tmux"
 
+    def session_name(self, branch: str) -> str:
+        return safe_session_name(branch)
+
     def has_session(self, session: str) -> bool:
         return run(["tmux", "has-session", "-t", f"={session}"],
                    capture_output=True).returncode == 0
@@ -74,6 +77,10 @@ class Rex:
     """Rex sessions are addressed by label; we resolve labels to session IDs."""
     name = "rex"
 
+    def session_name(self, branch: str) -> str:
+        # Rex labels are matched exactly via JSON, so no sanitizing is needed.
+        return branch
+
     def _rex_json(self, args: list[str]) -> Any:
         r = subprocess.run(["rex", *args, "--json"],
                            capture_output=True, text=True)
@@ -82,9 +89,14 @@ class Rex:
         return json.loads(r.stdout or "null")
 
     def _session_id(self, session: str) -> str | None:
-        for s in self._rex_json(["ls"]).get("sessions", []):
-            if s.get("label") == session:
-                return s["session_id"]
+        """Prefer an exact label match; fall back to the tmux-sanitized form
+        that older versions of gwt used for rex sessions too."""
+        sessions = self._rex_json(["ls"]).get("sessions", [])
+        legacy = safe_session_name(session)
+        for label in dict.fromkeys([session, legacy]):
+            for s in sessions:
+                if s.get("label") == label:
+                    return s["session_id"]
         return None
 
     def has_session(self, session: str) -> bool:
@@ -182,6 +194,22 @@ def find_remote_branch(name: str) -> str | None:
     return origin_ref if origin_ref in refs else refs[0]
 
 
+def worktree_branch_or_dirname(wtdir: str, allow_missing: bool = False) -> str:
+    """Branch checked out in wtdir, or the directory name if HEAD is detached.
+    With allow_missing, also fall back to the directory name when git can't
+    read the worktree (e.g. its directory was deleted but not yet pruned)."""
+    rc, name = run_output(
+        ["git", "-C", wtdir, "rev-parse", "--abbrev-ref", "HEAD"])
+    if rc != 0:
+        if allow_missing:
+            return Path(wtdir).name
+        die(f"failed to get branch name for {wtdir}")
+    if name == "HEAD":
+        # detached HEAD: no branch name, so use the directory name instead
+        name = Path(wtdir).name
+    return name
+
+
 def fzf_pick_worktree() -> tuple[str, str]:
     if not shutil.which("fzf"):
         die("fzf not found (needed for interactive selection)")
@@ -209,14 +237,7 @@ def fzf_pick_worktree() -> tuple[str, str]:
         sys.exit(0)  # user pressed Esc
 
     wtdir = fzf.stdout.strip()
-    rc, name = run_output(
-        ["git", "-C", wtdir, "rev-parse", "--abbrev-ref", "HEAD"])
-    if rc != 0:
-        die(f"failed to get branch name for {wtdir}")
-    if name == "HEAD":
-        # detached HEAD: no branch name, so use the directory name instead
-        name = Path(wtdir).name
-    return wtdir, name
+    return wtdir, worktree_branch_or_dirname(wtdir)
 
 
 def fzf_pick_worktree_delete(root: str) -> tuple[str, str]:
@@ -248,21 +269,20 @@ def fzf_pick_worktree_delete(root: str) -> tuple[str, str]:
         sys.exit(0)  # user pressed Esc
 
     wtdir = fzf.stdout.strip()
-    name = Path(wtdir).name
-    return wtdir, name
+    return wtdir, worktree_branch_or_dirname(wtdir, allow_missing=True)
 
 
 def cmd_switch(args: argparse.Namespace) -> None:
     ensure_git_repo()
 
     wtdir, name = fzf_pick_worktree()
-    safe_session = safe_session_name(name)
 
     mux = get_mux()
-    if not mux.has_session(safe_session):
-        print(f"gwt: creating {mux.name} session '{safe_session}'")
-        mux.create_session(safe_session, wtdir)
-    mux.switch_to(safe_session)
+    session = mux.session_name(name)
+    if not mux.has_session(session):
+        print(f"gwt: creating {mux.name} session '{session}'")
+        mux.create_session(session, wtdir)
+    mux.switch_to(session)
 
 
 def cmd_create(args: argparse.Namespace) -> None:
@@ -274,8 +294,6 @@ def cmd_create(args: argparse.Namespace) -> None:
     name = args.name
     safe_name = name.replace("/", "_")
     wtdir = str(worktrees_base / safe_name)
-
-    safe_session = safe_session_name(name)
 
     # 2 — detect main branch
     main_branch = detect_main_branch()
@@ -315,9 +333,10 @@ def cmd_create(args: argparse.Namespace) -> None:
 
     # 4 — create multiplexer session if needed, then switch/attach
     mux = get_mux()
-    if not mux.has_session(safe_session):
-        mux.create_session(safe_session, wtdir)
-    mux.switch_to(safe_session)
+    session = mux.session_name(name)
+    if not mux.has_session(session):
+        mux.create_session(session, wtdir)
+    mux.switch_to(session)
 
 
 def parse_worktree_map() -> dict[str, str]:
@@ -386,10 +405,10 @@ def cmd_clean(args: argparse.Namespace) -> None:
     # 5 — remove each stale worktree
     mux = get_mux()
     for branch, path in stale_pairs:
-        safe_session = safe_session_name(branch)
-        if mux.has_session(safe_session):
-            mux.kill_session(safe_session)
-            print(f"gwt: killed {mux.name} session '{safe_session}'")
+        session = mux.session_name(branch)
+        if mux.has_session(session):
+            mux.kill_session(session)
+            print(f"gwt: killed {mux.name} session '{session}'")
 
         if Path(path, ".git").exists():
             print(f"gwt: removing worktree '{path}'...")
@@ -417,11 +436,11 @@ def cmd_delete(args: argparse.Namespace) -> None:
         wtdir = str(worktrees_base / safe_name)
 
     # 2 — kill multiplexer session if it exists
-    safe_session = safe_session_name(name)
     mux = get_mux()
-    if mux.has_session(safe_session):
-        mux.kill_session(safe_session)
-        print(f"gwt: killed {mux.name} session '{safe_session}'")
+    session = mux.session_name(name)
+    if mux.has_session(session):
+        mux.kill_session(session)
+        print(f"gwt: killed {mux.name} session '{session}'")
 
     # 3 — get the branch name before removing the worktree
     rc, branch = run_output(
